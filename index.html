@@ -162,7 +162,9 @@ function streak(){let n=0;const d=new Date();if(!S.days.includes(today()))d.setD
 const GAP=[0,1,3,7,14,30];
 function grade(w,good){const b=S.box[w.en]||{n:0};b.n=good?Math.min(5,b.n+1):0;if(!good)b.x=(b.x||0)+1;const d=new Date();d.setDate(d.getDate()+GAP[b.n]);b.due=d.toLocaleDateString("sv");S.box[w.en]=b;credit(w.en,1)}
 const learned=l=>words[l].filter(w=>(S.box[w.en]?.n||0)>=2).length;
-function session(n){const all=words[S.level];const due=all.filter(w=>S.box[w.en]&&S.box[w.en].due<=today());const fresh=all.filter(w=>!S.box[w.en]);let q=shuffle(due).concat(fresh).slice(0,n);if(q.length<n)q=q.concat(shuffle(all.filter(w=>!q.includes(w))).slice(0,n-q.length));return q}
+// words marked "Bilmiyorum" live in Bilmediklerim only, so the normal cards leave them out
+const notUnk=w=>!S.unk[w.en];
+function session(n,skip){const all=skip?words[S.level].filter(notUnk):words[S.level];const due=all.filter(w=>S.box[w.en]&&S.box[w.en].due<=today());const fresh=all.filter(w=>!S.box[w.en]);let q=shuffle(due).concat(fresh).slice(0,n);if(q.length<n)q=q.concat(shuffle(all.filter(w=>!q.includes(w))).slice(0,n-q.length));return q}
 // ---- reading aloud: the phone's own voice first, the bundled eSpeak voice (ses.js) when that one is missing or stays silent
 const SYN=window.speechSynthesis||null,VOICE="adim-ses";
 let uTok=0,natBad=false,sesLog=[],sesW=null,sesN=0,sesTimer=0,utKeep=null;const sesWait={},aud=new Audio();
@@ -212,7 +214,7 @@ if(document.getElementById("pop")){stop();closePop();try{history.pushState({d:hd
 hd=d;if(goBack)goBack()});
 function h(html){micStop();const pl=document.getElementById("player");if(pl){pl.remove();run++}closePop();stop();app.innerHTML=html;scrollTo(0,0)}
 function on(sel,fn){app.querySelectorAll(sel).forEach((e,i)=>e.onclick=()=>fn(e,i))}
-const due=l=>words[l].filter(w=>S.box[w.en]&&S.box[w.en].due<=today()).length;
+const due=l=>words[l].filter(w=>S.box[w.en]&&S.box[w.en].due<=today()&&notUnk(w)).length;
 const unkIn=l=>unknown().filter(w=>w.l===l);
 const nv=v=>document.getElementById("nav").style.display=v?"flex":"none";
 let allList=false,run=0;
@@ -254,10 +256,10 @@ at(0,null);const $=id=>document.getElementById(id);$("srch").onclick=()=>search(
 if($("more"))$("more").onclick=()=>{allLevels=true;const y=scrollY;home();scrollTo(0,y)};
 if($("au"))$("au").onclick=()=>{allList=true;myList()}}
 const LESSON=20,PER=5;let unitView=null,unitKey="";
-const passed=ws=>ws.every(w=>(S.box[w.en]?.n||0)>=1);
+const passed=ws=>ws.every(w=>(S.box[w.en]?.n||0)>=1||S.unk[w.en]);
 const curLesson=l=>{const i=lessons(l).findIndex(ws=>!passed(ws));return i<0?lessons(l).length-1:i};
 function lessonCards(n){const l=S.level,all=lessons(l);if(!all[n])return levelHome();S.last={level:l,what:"cards",n};save();
-study(all[n].slice(),false,()=>done(`${n+1}. ders (${all[n].name}) bitti 🎉`,all[n+1]?()=>lessonCards(n+1):null,"Sıradaki ders"))}
+const q=all[n].filter(notUnk);study(q,false,()=>done(q.length?`${n+1}. ders (${all[n].name}) bitti 🎉`:"Bu dersin kelimeleri Bilmediklerim listende. Oradan çalışabilirsin.",all[n+1]?()=>lessonCards(n+1):null,"Sıradaki ders"))}
 function unitQuiz(u){const ws=lessons(S.level).slice(u*PER,u*PER+PER).flat();quiz(shuffle(ws).slice(0,20),()=>unitQuiz(u))}
 function levelHome(){pack(S.level).catch(()=>{});tab(0);nv(true);allList=false;at(1,home);
 const l=S.level,n=words[l].length,k=learned(l),all=lessons(l),cur=curLesson(l),units=Math.ceil(all.length/PER);
@@ -275,7 +277,7 @@ on("[data-n]",e=>lessonCards(+e.dataset.n));b("uq",()=>unitQuiz(u));b("pu",()=>{
 b("bk",home);on(".rd",e=>{S.round=+e.dataset.v;save();keep()});on(".qt",e=>{S.qt=e.dataset.v;save();keep()});b("c",cards);b("u",myList);b("g",grammar);b("q",()=>quiz());b("t",talk);b("st",stories);b("bu",build);b("mg",match);b("sr",()=>search(levelHome))}
 
 const roundSize=()=>S.round===0?words[S.level].length:S.round||20;
-function cards(){S.last={level:S.level,what:"cards"};save();study(session(roundSize()),false)}
+function cards(){S.last={level:S.level,what:"cards"};save();const q=session(roundSize(),true);if(!q.length)return done("Bu seviyenin kelimeleri Bilmediklerim listende. Oradan çalışabilirsin.",myList,"Listeme git");study(q,false)}
 function study(q,mine,after){pack(S.level).catch(()=>{});tab(1);nv(false);let i=0;
 const marked=new Set();const show=(back)=>{if(i>=q.length)return after?after():done("Kartlar bitti 🎉",mine?myList:cards,mine?"Listeme dön":"");const w=q[i];const fresh=!mine&&!S.box[w.en];back=back||fresh;
 const sen=w.ex?esc(w.ex).replace(new RegExp("(?<![A-Za-zÀ-ÿ])("+bare(w).replace(/\(.*?\)/g,"").trim().replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"[A-Za-zÀ-ÿ]*)","i"),"<mark>$1</mark>"):"";
@@ -292,7 +294,7 @@ if(!back){$("f").onclick=()=>show(true);if(w.ex)$("st").onclick=()=>{const t=$("
 const next=()=>{i++;show()};
 if(marked.has(i))$("nxt").onclick=next;else{
 $("y").onclick=()=>{grade(w,true);dropUnk(w);next()};
-$("n").onclick=()=>{grade(w,false);addUnk(w);if(q.filter(x=>x===w).length<2)q.push(w);if(back)return next();marked.add(i);show(true)}}
+$("n").onclick=()=>{grade(w,false);addUnk(w);if(mine&&q.filter(x=>x===w).length<2)q.push(w);if(back)return next();marked.add(i);show(true)}}
 const fc=$("fc");let x0=null,y0=0;
 fc.ontouchstart=e=>{x0=e.touches[0].clientX;y0=e.touches[0].clientY};
 fc.ontouchmove=e=>{if(x0===null)return;const dx=e.touches[0].clientX-x0;if(Math.abs(dx)>Math.abs(e.touches[0].clientY-y0)){fc.style.transform=`translateX(${dx}px) rotate(${dx/30}deg)`;fc.style.opacity=1-Math.min(.5,Math.abs(dx)/400)}};
