@@ -113,6 +113,7 @@ nav{border-top:2px solid var(--line)}nav button{border-bottom-width:0}nav button
 .fixc{max-width:86%;margin:-2px 0 10px auto;border-left:4px solid #ff9d1f;padding:4px 12px;overflow-wrap:anywhere}
 .say{position:sticky;bottom:0;background:var(--bg);padding:8px 0;margin-bottom:-74px;z-index:2}.say .row>button{flex:none;width:56px;margin:8px 0}.say #mc{text-align:center;margin:0}
 .say button:disabled{opacity:.5}
+#msg{position:fixed;left:12px;right:12px;bottom:90px;max-width:520px;margin:auto;z-index:9;border-color:#ff9d1f;background:var(--card)}
 </style>
 </head>
 <body>
@@ -162,15 +163,44 @@ const GAP=[0,1,3,7,14,30];
 function grade(w,good){const b=S.box[w.en]||{n:0};b.n=good?Math.min(5,b.n+1):0;if(!good)b.x=(b.x||0)+1;const d=new Date();d.setDate(d.getDate()+GAP[b.n]);b.due=d.toLocaleDateString("sv");S.box[w.en]=b;credit(w.en,1)}
 const learned=l=>words[l].filter(w=>(S.box[w.en]?.n||0)>=2).length;
 function session(n){const all=words[S.level];const due=all.filter(w=>S.box[w.en]&&S.box[w.en].due<=today());const fresh=all.filter(w=>!S.box[w.en]);let q=shuffle(due).concat(fresh).slice(0,n);if(q.length<n)q=q.concat(shuffle(all.filter(w=>!q.includes(w))).slice(0,n-q.length));return q}
-function speak(t,rate){if(!("speechSynthesis"in window)){alertBox("Bu tarayıcı sesli okumayı desteklemiyor. Chrome veya Safari'de aç.");return}speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang=LANG.voice;u.rate=rate||S.rate;const v=speechSynthesis.getVoices().find(v=>LANG.vp.test(v.lang));if(v)u.voice=v;speechSynthesis.speak(u)}
-function alertBox(t){let e=document.getElementById("msg");if(!e){e=document.createElement("p");e.id="msg";e.className="card";app.prepend(e)}e.textContent=t}
+// ---- reading aloud: the phone's own voice first, the bundled eSpeak voice (ses.js) when that one is missing or stays silent
+const SYN=window.speechSynthesis||null,VOICE="adim-ses";
+let uTok=0,natBad=false,sesLog=[],sesW=null,sesN=0,sesTimer=0,utKeep=null;const sesWait={},aud=new Audio();let audOk=false;
+const slog=x=>{sesLog.push(x);if(sesLog.length>12)sesLog.shift()};
+const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent)||(/Mac/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+// iPhone: "playback" is heard even when the silent switch is on; the microphone needs the other type
+const sessionType=t=>{try{if(navigator.audioSession)navigator.audioSession.type=t}catch(e){}};
+let voiceMode="";try{voiceMode=localStorage.getItem(VOICE)||""}catch(e){}
+if(SYN)try{SYN.getVoices();SYN.addEventListener?.("voiceschanged",()=>{})}catch(e){}
+const SILENT="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==";
+// phones only let a page play sound that was first started by a touch
+function unlock(){if(audOk)return;audOk=true;try{aud.src=SILENT;aud.play()?.catch?.(()=>{audOk=false})}catch(e){audOk=false}}
+document.addEventListener("click",unlock,{capture:true,once:true});
+function synth(t,rate,pitch){return new Promise((ok,no)=>{if(!sesW){sesW=new Worker("ses.js");sesW.onmessage=e=>{const w=sesWait[e.data.id];delete sesWait[e.data.id];if(w)e.data.b?w[0](e.data.b):w[1](Error("ses üretilemedi"))};sesW.onerror=e=>{slog("yedek ses: "+(e.message||"yüklenemedi"));sesW=null;for(const k in sesWait){sesWait[k][1](Error("ses.js"));delete sesWait[k]}}}
+const id=++sesN;sesWait[id]=[ok,no];sesW.postMessage({id,t,lg:LG,speed:Math.round(155*rate),pitch})})}
+async function own(t,rate,pitch,me){const b=await synth(t,rate,pitch>1?58:pitch<1?38:50);if(me!==uTok)return false;const url=URL.createObjectURL(new Blob([b],{type:"audio/wav"}));
+try{return await new Promise((ok,no)=>{const fin=v=>{aud.onended=aud.onerror=aud.onpause=null;ok(v)};aud.onended=()=>fin(true);aud.onpause=()=>{if(!aud.ended)fin(false)};aud.onerror=()=>no(Error("çalınamadı"));aud.src=url;aud.play().catch(no)})}finally{URL.revokeObjectURL(url)}}
+const myVoice=()=>{const v=SYN.getVoices();return{all:v.length,v:v.find(x=>LANG.vp.test(x.lang)&&x.localService)||v.find(x=>LANG.vp.test(x.lang))}};
+function native(t,rate,pitch,me){return new Promise((ok,no)=>{const{all,v}=myVoice();if(all&&!v)return no(Error("telefonda "+LANG.name+" sesi yok"));
+const u=utKeep=new SpeechSynthesisUtterance(t);u.lang=v&&!IOS?v.lang.replace("_","-"):LANG.voice;u.rate=rate;u.pitch=pitch;if(v&&!IOS)u.voice=v;let began=false,done=false;const end=(f,x)=>{if(done)return;done=true;clearTimeout(sesTimer);f(x)};
+u.onstart=()=>{began=true};u.onend=()=>me!==uTok?end(ok,false):began?end(ok,true):end(no,Error("telefon sesi başlamadı"));u.onerror=e=>me!==uTok?end(ok,false):end(no,Error("telefon sesi: "+(e.error||"hata")));
+// speaking right after cancel() is dropped by some phones, so wait a moment then
+const go=()=>{if(me!==uTok)return end(ok,false);try{SYN.resume();SYN.speak(u)}catch(e){return end(no,e)}clearTimeout(sesTimer);sesTimer=setTimeout(()=>{if(!began&&me===uTok){end(no,Error("telefon sesi yanıt vermedi"));SYN.cancel()}else if(me!==uTok)end(ok,false)},2500)};
+if(SYN.speaking||SYN.pending){SYN.cancel();setTimeout(go,90)}else go()})}
+// resolves true when read to the end, false when something else took over
+async function utter(t,rate,pitch,mode){const me=++uTok;try{aud.pause()}catch(e){}sessionType("playback");rate=rate||S.rate;pitch=pitch||1;mode=mode||voiceMode;
+if(SYN&&!natBad&&mode!=="app"||mode==="phone!"&&SYN)try{return await native(t,rate,pitch,me)}catch(e){slog(e.message);if(me!==uTok)return false;if(mode==="phone!")throw e;if(!/sesi yok/.test(e.message))natBad=true}
+else if(mode==="phone!")throw Error("tarayıcıda okuma yok");
+try{return await own(t,rate,pitch,me)}catch(e){slog("yedek: "+e.message);if(me===uTok)alertBox("Ses çalınamadı. Ana sayfanın altındaki “Ses ve mikrofon testi”ne bak.");return false}}
+function speak(t,rate){micStop();return utter(t,rate)}
+function alertBox(t){let e=document.getElementById("msg");if(!e){e=document.createElement("p");e.id="msg";e.className="card";document.body.append(e)}e.textContent=t;clearTimeout(alertBox.t);alertBox.t=setTimeout(()=>e.remove(),7000)}
 // one history entry per level of depth, so the phone's back button walks up one screen
 let hd=(history.state&&history.state.d)||0,goBack=null,skipPop=false,askBack=null;
 function at(d,back){goBack=back;try{if(d>hd){for(let k=hd+1;k<=d;k++)history.pushState({d:k},"")}else if(d<hd){skipPop=true;history.go(d-hd)}}catch(e){}hd=d}
 addEventListener("popstate",e=>{const d=(e.state&&e.state.d)||0;if(skipPop){skipPop=false;return}
 if(document.getElementById("pop")){stop();closePop();try{history.pushState({d:hd},"")}catch(x){}return}
 hd=d;if(goBack)goBack()});
-function h(html){micStop();const pl=document.getElementById("player");if(pl){pl.remove();run++}closePop();if("speechSynthesis"in window)speechSynthesis.cancel();app.innerHTML=html;scrollTo(0,0)}
+function h(html){micStop();const pl=document.getElementById("player");if(pl){pl.remove();run++}closePop();stop();app.innerHTML=html;scrollTo(0,0)}
 function on(sel,fn){app.querySelectorAll(sel).forEach((e,i)=>e.onclick=()=>fn(e,i))}
 const due=l=>words[l].filter(w=>S.box[w.en]&&S.box[w.en].due<=today()).length;
 const unkIn=l=>unknown().filter(w=>w.l===l);
@@ -205,10 +235,11 @@ ${show.map(l=>{const t=words[l].length,k=learned(l),fin=t&&k===t;if(!t)return`<d
 ${show.length<LV.length?`<button class="w" id="more">${LV.slice(show.length).join(", ")} seviyelerini göster</button>`:""}
 <button class="w" id="p">🎯 Seviyemi bilmiyorum: test et</button>
 ${unknown().length?`<button class="w" id="au">📌 Tüm bilmediklerim (${unknown().length})</button>`:""}
+<button class="w" id="sct">🔧 Ses ve mikrofon testi</button>
 <button class="w" id="bkp">💾 İlerlememi yedekle / geri yükle</button>
 <p class="m">İlerlemen her adımda otomatik kaydedilir, yalnızca bu cihazın tarayıcısında saklanır.</p><p class="m">${LG==="fr"?"Fransızca içerik bu uygulama için hazırlandı. Kelime seviyelerinin çoğu FLELex/Beacco listesinden alındı (François ve ark., LREC 2014; Pintard ve François, READI 2020; CC BY-NC-SA 4.0, ticari kullanılamaz); listede olmayan kelimelerin seviyesi tahminîdir. Bu resmî bir DELF/DALF listesi değildir. Anlamlar FreeDict sözlükleriyle (GPL) karşılaştırıldı, hepsi doğrulanamadı; Fransızca cümleler ve artikeller Grammalecte ile denetlendi. Türkçe gramer açıklamaları bağımsız olarak doğrulanmadı. Okunuş: Fransa Fransızcası, ipa-dict (MIT) ve Wiktionary (CC BY-SA 4.0); Türkçe okunuş yaklaşıktır.":LG==="es"?"İspanyolca içerik bu uygulama için hazırlandı; seviyeler resmî bir listeye dayanmaz. Artikeller ve yazım Wiktionary ve sözlük verisiyle karşılaştırıldı; Türkçe anlamlar bağımsız olarak doğrulanmadı. Okunuş: İspanya İspanyolcası, ipa-dict (MIT) ve Wiktionary (CC BY-SA 4.0); Türkçe okunuş yaklaşıktır.":LG==="de"?"Almanca içerik bu uygulama için hazırlandı; seviyeler resmî bir listeye dayanmaz. Artikeller Wiktionary verisiyle, anlamların bir bölümü FreeDict sözlüğüyle karşılaştırıldı. Okunuş: ipa-dict (MIT) ve Wiktionary (CC BY-SA 4.0); Türkçe okunuş yaklaşıktır, uzun sesliler çift yazılır.":"Seviye verisi: CEFR-J Wordlist 1.5 (Tono Lab, TUFS) ve Octanove C1/C2 listesi (CC BY-SA 4.0). Anlam kontrolü: Wiktionary (CC BY-SA). Okunuş: ipa-dict (MIT); Türkçe okunuş yaklaşıktır."}</p>`);
 on("[data-go]",e=>{S.level=e.dataset.go;save();levelHome()});on(".gl",e=>{S.goal=+e.dataset.v;save();home()});on(".lg",e=>{setLang(e.dataset.g);home()});
-at(0,null);const $=id=>document.getElementById(id);$("srch").onclick=()=>search();$("bdg").onclick=badgePage;$("stt").onclick=stats;$("aic").onclick=()=>aiMenu(home);$("th").onclick=()=>{const d=!isDark();theme(d);try{localStorage.setItem(THEME,d?"dark":"")}catch(e){}const y=scrollY;home();scrollTo(0,y)};if($("dw"))$("dw").onclick=()=>speak(dayWord().en);$("bkp").onclick=backup;$("go").onclick=resume;$("p").onclick=placement;
+at(0,null);const $=id=>document.getElementById(id);$("srch").onclick=()=>search();$("bdg").onclick=badgePage;$("stt").onclick=stats;$("sct").onclick=soundTest;$("aic").onclick=()=>aiMenu(home);$("th").onclick=()=>{const d=!isDark();theme(d);try{localStorage.setItem(THEME,d?"dark":"")}catch(e){}const y=scrollY;home();scrollTo(0,y)};if($("dw"))$("dw").onclick=()=>speak(dayWord().en);$("bkp").onclick=backup;$("go").onclick=resume;$("p").onclick=placement;
 if($("more"))$("more").onclick=()=>{allLevels=true;const y=scrollY;home();scrollTo(0,y)};
 if($("au"))$("au").onclick=()=>{allList=true;myList()}}
 const LESSON=20,PER=5;let unitView=null,unitKey="";
@@ -280,7 +311,7 @@ const gap=w=>{if(!w.ex||/[()]/.test(w.en))return null;const b=bare(w);const re=n
 const next=()=>{if(i>=q.length)return finish();askBack=[mine&&allList?2:mine?3:2,mine?myList:levelHome];const w=q[i],rev=Math.random()<.5,key=rev?"en":"tr";
 const near=shuffle(words[w.l].filter(x=>apart(x,w))).slice(0,3);
 let kind=S.qt||["anlam","bosluk","dinle"][Math.random()*3|0];const blank=gap(w);
-if(kind==="bosluk"&&!blank)kind="anlam";if(kind==="dinle"&&!("speechSynthesis"in window))kind="anlam";
+if(kind==="bosluk"&&!blank)kind="anlam";
 const after=g=>{grade(w,g);if(!g)hard.set(w.en,w);if(g)score++;else if(q.filter(x=>x===w).length<2)q.push(w);i++;next()};
 const no=`${w.l} · Soru ${i+1}/${q.length}`;
 if(kind==="bosluk")ask(`${no} · Boşluğu doldur`,blank,[bare(w),...near.map(bare)],bare(w),after,null,w,w.extr);
@@ -343,8 +374,8 @@ $("bk").onclick=()=>{stop();talk()};on(".sp",e=>{mark();speak(e.dataset.t)});
 $("all").onclick=()=>{mark();playAll(lines)};
 $("hide").onclick=()=>{const hid=$("hide").textContent==="Türkçeyi gizle";app.querySelectorAll(".tr").forEach(e=>e.hidden=hid);$("hide").textContent=hid?"Türkçeyi göster":"Türkçeyi gizle"};
 $("role").onclick=()=>role(i)}
-function stop(){if("speechSynthesis"in window)speechSynthesis.cancel()}
-function playAll(lines){if(!("speechSynthesis"in window))return speak("");stop();lines.forEach(([en,,w])=>{const u=new SpeechSynthesisUtterance(en);u.lang=LANG.voice;u.rate=S.rate;u.pitch=w==="B"?0.8:1.15;const v=speechSynthesis.getVoices().find(v=>LANG.vp.test(v.lang));if(v)u.voice=v;speechSynthesis.speak(u)})}
+function stop(){uTok++;clearTimeout(sesTimer);try{if(SYN&&(SYN.speaking||SYN.pending))SYN.cancel();aud.pause()}catch(e){}}
+async function playAll(lines){stop();for(const[en,,w]of lines)if(!await utter(en,S.rate,w==="B"?.8:1.15))return}
 // the learner plays one side: sees Turkish, says it in English, then checks
 function role(i){at(4,()=>dialog(i));const d=D[i],lines=d[2];let me=null,k=0;
 const pick=()=>{h(`<button id="bk">← Geri</button><h2>${esc(d[1])}</h2><p class="m">Hangi rolü oynayacaksın? Karşı tarafın cümlelerini dinlersin, sıra sana gelince Türkçesini görüp ${LANG.name} söyleyişini yüksek sesle tekrar edersin.</p><button class="p w" id="ra">A rolü</button><button class="p w" id="rb">B rolü</button>`);
@@ -402,11 +433,9 @@ let pos=0,playing=false;const sn=()=>app.querySelectorAll(".sn");
 const paint=()=>{$("play").textContent=playing?"❚❚":"▶";$("play").setAttribute("aria-label",playing?"Duraklat":"Oynat");bar.querySelector("i").style.width=pos/all.length*100+"%";bar.querySelector("small").textContent=playing?`Cümle ${pos+1} / ${all.length}`:"Hikâyeyi dinle";$("rt").textContent=String(S.rate).replace(".",",")+"×";sn().forEach((e,k)=>e.classList.toggle("now",playing&&k===pos))};
 const halt=()=>{run++;playing=false;stop();paint()};
 // one sentence pos a time, so the one being read can be highlighted and pause keeps the place
-const play=(from,end)=>{if(!("speechSynthesis"in window))return speak("");run++;stop();const me=run;pos=from;playing=true;mark();
+const play=(from,end)=>{run++;stop();const me=run;pos=from;playing=true;mark();
 const step=()=>{if(me!==run)return;if(pos>=end){playing=false;if(pos>=all.length)pos=0;return paint()}
-const u=new SpeechSynthesisUtterance(all[pos][0]);u.lang=LANG.voice;u.rate=S.rate;const v=speechSynthesis.getVoices().find(v=>LANG.vp.test(v.lang));if(v)u.voice=v;
-u.onend=()=>{if(me!==run)return;pos++;step()};u.onerror=()=>{if(me===run){playing=false;paint()}};
-paint();sn()[pos].scrollIntoView({block:"nearest"});window.scrollBy(0,0);speechSynthesis.speak(u)};step()};
+paint();sn()[pos].scrollIntoView({block:"nearest"});utter(all[pos][0]).then(ok=>{if(me!==run)return;if(ok){pos++;step()}else{playing=false;paint()}})};step()};
 const size=()=>app.style.setProperty("--fs",(SIZES[S.fs??1])+"px");size();
 $("play").onclick=()=>playing?halt():play(pos,all.length);
 $("rt").onclick=()=>{S.rate=RATES[(RATES.indexOf(S.rate)+1)%3];save();playing?play(pos,all.length):paint()};
@@ -541,7 +570,7 @@ function dayWord(){const ws=words[S.level].filter(w=>w.ex);if(!ws.length)return 
 // ---- pronunciation: the browser's speech recognition tells what it understood
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 let rec=null;
-function micStop(){if(rec){const r=rec;rec=null;r.onresult=r.onerror=r.onend=null;try{r.abort()}catch(e){}}}
+function micStop(){if(rec){const r=rec;rec=null;r.onresult=r.onerror=r.onend=null;try{r.abort()}catch(e){}}if(recM){const m=recM;recM=null;try{m.stop()}catch(e){}}}
 const MICERR={"not-allowed":"Mikrofon izni verilmedi ya da bu ekranda mikrofon kapalı. Tarayıcı ayarlarından izin ver veya uygulamanın telefona kurulan sürümünü kullan.","service-not-allowed":"Bu tarayıcıda ya da bu ekranda ses tanıma kapalı. Chrome veya Safari'de dene.","network":"Ses tanıma için internet gerekiyor. Bağlantını kontrol et.","no-speech":"Ses duyamadım. Düğmeye bas ve hemen konuş.","audio-capture":"Mikrofon bulunamadı.","language-not-supported":"Bu tarayıcı bu dilde ses tanımayı desteklemiyor."};
 // which words of the target were heard, using the best of the recognizer's guesses
 function compare(target,guesses){const t=norm(target).split(" ").filter(Boolean);let best={n:-1};
@@ -549,25 +578,50 @@ for(const g of guesses){const pool=norm(g).split(" ");const hit=t.map(x=>{const 
 return{ratio:best.n/(t.length||1),said:best.said||"",missed:t.filter((_,i)=>!best.hit?.[i])}}
 // targets: accepted spellings of the same thing, e.g. a noun with and without its article
 function listenFor(targets,btn,out,onResult){
-if(!SR){out.innerHTML=`<p class="m">Bu tarayıcı ses tanımayı desteklemiyor. Chrome veya Safari'de dene.</p>`;return}
+const alone=matchMedia("(display-mode: standalone)").matches||navigator.standalone;const tip=!IOS?"":alone?" iPhone, ana ekrandan açılan uygulamada ses tanımaya izin vermeyebilir. Aynı adresi Safari'de açıp dene.":" iPhone'da Ayarlar › Genel › Klavye › Dikteyi Etkinleştir açık olmalı.";
+const alt=t=>{sessionType("auto");out.innerHTML=`<p class="m">${esc(t+tip)}</p><button class="w" id="rs">🎙️ Sesimi kaydet ve dinle</button>`;out.querySelector("#rs").onclick=e=>recSelf(e.currentTarget,out)};
+if(!SR)return alt("Bu tarayıcı ses tanımayı desteklemiyor. Sesini kaydedip kendin karşılaştırabilirsin.");
 if(rec){const r=rec;try{r.stop()}catch(e){}return}
-stop();const label=btn.textContent;const r=rec=new SR();r.lang=LANG.voice;r.maxAlternatives=5;r.interimResults=false;
-const end=()=>{if(rec===r)rec=null;btn.textContent=label};
-r.onresult=e=>{const guesses=[...e.results[0]].map(a=>a.transcript);const res=targets.map(t=>compare(t,guesses)).sort((a,b)=>b.ratio-a.ratio)[0];
-const good=res.ratio>=(targets[0].split(" ").length>3?.8:1);
+stop();sessionType("play-and-record");const label=btn.textContent;const r=rec=new SR();r.lang=LANG.voice;r.maxAlternatives=5;r.interimResults=true;let guesses=[],bad="",over=false;
+const dog=setTimeout(()=>{if(rec===r&&!guesses.length){bad=bad||"timeout";try{r.abort()}catch(e){}fin()}},12000);
+// some phones only ever send unfinished results, so judge the last one when listening ends
+const fin=()=>{if(over)return;over=true;clearTimeout(dog);if(rec===r)rec=null;if(!btn.isConnected)return;btn.textContent=label;
+if(!guesses.length){slog("mikrofon: "+(bad||"ses yok"));if(bad==="aborted")return;return alt(bad==="timeout"?"Ses tanıma yanıt vermedi.":MICERR[bad]||(bad?"Ses tanıma çalışmadı ("+bad+").":"Bir şey duyamadım. Düğmeye bas ve hemen konuş."))}
+const res=targets.map(t=>compare(t,guesses)).sort((a,b)=>b.ratio-a.ratio)[0];const good=res.ratio>=(targets[0].split(" ").length>3?.8:1);
 out.innerHTML=`<div class="card ${good?"ok":"no"}"><b>${good?"Anlaşıldı ✓":res.ratio>=.5?"Yaklaştın":"Tekrar dene"}</b><p class="m">Duyduğum: “${esc(res.said)}”</p>${!good&&targets[0].split(" ").length>2&&res.missed.length?`<p class="m">Anlaşılmayan: ${esc(res.missed.join(", "))}</p>`:""}</div>`;if(onResult)onResult(good)};
-r.onerror=e=>{if(e.error!=="aborted")out.innerHTML=`<p class="m">${MICERR[e.error]||"Ses tanıma çalışmadı. Tekrar dene."}</p>`;end()};
-r.onend=end;
-try{r.start();btn.textContent="🔴 Dinliyorum… konuş";out.innerHTML=""}catch(e){end();out.innerHTML=`<p class="m">Mikrofon başlatılamadı. Tekrar dene.</p>`}}
+r.onresult=e=>{const rs=[...e.results];const lastOne=rs[rs.length-1],before=rs.slice(0,-1).map(x=>x[0].transcript).join(" ");guesses=[...lastOne].map(a=>(before+" "+a.transcript).trim()).filter(Boolean)};
+r.onerror=e=>{bad=e.error||"hata"};r.onend=fin;
+try{r.start();btn.textContent="🔴 Dinliyorum… konuş";out.innerHTML=""}catch(e){bad="başlatılamadı";fin()}}
+// without recognition the learner can still record and compare by ear
+let recM=null;
+async function recSelf(btn,out){if(recM){recM.stop();return}stop();micStop();sessionType("play-and-record");
+let st;try{st=await navigator.mediaDevices.getUserMedia({audio:true})}catch(e){slog("kayıt: "+(e.name||e));out.innerHTML=`<p class="m">${e.name==="NotAllowedError"?"Mikrofon izni kapalı. Tarayıcı ayarlarında bu site için mikrofona izin ver.":"Mikrofona ulaşılamadı."}</p>`;return}
+if(!btn.isConnected){st.getTracks().forEach(t=>t.stop());return}
+const ch=[],m=recM=new MediaRecorder(st);const auto=setTimeout(()=>{if(recM===m)m.stop()},8000);btn.textContent="🔴 Kaydediyorum… bitince dokun";
+m.ondataavailable=e=>ch.push(e.data);m.onstop=()=>{clearTimeout(auto);recM=null;st.getTracks().forEach(t=>t.stop());if(!out.isConnected)return;const u=URL.createObjectURL(new Blob(ch,{type:m.mimeType}));
+sessionType("playback");out.innerHTML=`<div class="card"><p class="m">Senin kaydın. Kayıt telefonundan çıkmaz.</p><audio controls src="${u}" style="width:100%"></audio><button class="w" id="rs">🎙️ Tekrar kaydet</button></div>`;out.querySelector("audio").play().catch(()=>{});out.querySelector("#rs").onclick=e=>recSelf(e.currentTarget,out)};m.start()}
+// sound check: lets the learner choose the voice that works and shows what the phone supports
+function soundTest(){at(1,home);nv(false);const ios=IOS,alone=matchMedia("(display-mode: standalone)").matches||navigator.standalone;const WORDS={en:"Good morning",de:"Guten Morgen",es:"Buenos días",fr:"Bonjour"};
+const info=()=>[`${ios?"iPhone/iPad":/Android/.test(navigator.userAgent)?"Android":"Bilgisayar"} · ${alone?"ana ekrandan":"tarayıcıdan"}`,`Telefon sesi: ${SYN?SYN.getVoices().length+" ses, "+LANG.name+(myVoice().v?" var":" yok"):"yok"}`,`Ses tanıma: ${SR?"var":"yok"}`,`Kayıt: ${window.MediaRecorder&&navigator.mediaDevices?"var":"yok"}`,...sesLog.slice(-5),navigator.userAgent].join("\n");
+h(`<div class="head"><button class="sq" id="bk" aria-label="Geri">←</button><h1 style="font-size:22px">Ses ve mikrofon testi</h1></div>
+<div class="card"><h2 style="margin-top:0">1. Hoparlör</h2><p class="m">Telefonun sesini aç. İkisine de bas, duyduğunu seç.</p><div class="row"><button id="t1">🔊 Telefonun sesi</button><button id="t2">🔊 Uygulamanın sesi</button></div><p class="m" id="tr1" aria-live="polite"></p>
+<p class="m">Uygulamada kullanılacak ses:</p><div class="row">${[["","Otomatik"],["app","Uygulamanın sesi"]].map(([v,t])=>`<button class="vm ${voiceMode===v?"p":""}" data-v="${v}" aria-pressed="${voiceMode===v}">${t}</button>`).join("")}</div></div>
+<div class="card"><h2 style="margin-top:0">2. Mikrofon</h2><p class="m">Bas ve “${WORDS[LG]}” de.</p><button class="w" id="mk">🎤 Ses tanımayı dene</button><div id="mkr" aria-live="polite"></div><button class="w" id="r2">🎙️ Kaydı dene</button><div id="rr"></div></div>
+<div class="card"><h2 style="margin-top:0">3. Telefon bilgisi</h2><p class="m">Bir şey çalışmazsa bu ekranın görüntüsünü gönder.</p><p id="inf" style="white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px"></p></div>`);
+const $=id=>document.getElementById(id),show=()=>{if($("inf"))$("inf").textContent=info()};show();setTimeout(show,1200);$("bk").onclick=home;
+const say1=async(m,n)=>{$("tr1").textContent=n+" okuyor…";try{const ok=await utter(WORDS[LG],.9,1,m);if(ok&&$("tr1"))$("tr1").textContent=n+" okudu. Duymadıysan sesi aç ya da ötekini seç."}catch(e){if($("tr1"))$("tr1").textContent=n+" çalışmadı: "+e.message+"."}show()};
+$("t1").onclick=()=>say1("phone!","Telefonun sesi");$("t2").onclick=()=>say1("app","Uygulamanın sesi");
+on(".vm",e=>{voiceMode=e.dataset.v;natBad=false;try{localStorage.setItem(VOICE,voiceMode)}catch(x){}soundTest()});
+$("mk").onclick=()=>{listenFor([WORDS[LG]],$("mk"),$("mkr"));setTimeout(show,13000)};$("r2").onclick=e=>recSelf(e.currentTarget,$("rr")).then(show)}
 const wordForms=w=>[...new Set([w.en.replace(/\(.*?\)/g,"").trim(),bare(w).replace(/\(.*?\)/g,"").trim()])];
 function pronounce(){at(3,talk);tab(4);nv(false);
 const ws=shuffle(words[S.level]).slice(0,5).map(w=>({show:w.en,tr:w.tr,targets:wordForms(w)}));
 const ss=shuffle(sentences().filter(([e])=>e.split(" ").length<=10)).slice(0,5).map(([e,t])=>({show:e,tr:t,targets:[e]}));
 const q=ws.concat(ss);let i=0,sc=0;
 const nx=()=>{if(i>=q.length)return done(`${sc} / ${q.length} anlaşıldı`,pronounce);const x=q[i];let counted=false;
-h(`<div class="head"><button class="sq" id="ex" aria-label="Çık">✕</button><div class="bar"><i style="width:${(i+1)/q.length*100}%"></i></div><b class="m">${i+1} / ${q.length}</b></div><h2>Yüksek sesle söyle</h2><div class="card flip"><div class="big" style="font-size:26px">${esc(x.show)}</div><p class="m">${esc(x.tr)}</p></div><div class="row"><button id="s">🔊 Dinle</button><button id="sl">🐢 Yavaş</button></div><button class="p w" id="mk">🎤 Söyle</button><div id="mkr" aria-live="polite"></div><button class="w" id="nx">Devam</button><p class="m center">Tarayıcın seni doğru anlıyor mu diye bakar; aksanı puanlamaz. Ses, tanıma için tarayıcının sunucusuna gönderilebilir.</p>`);
+h(`<div class="head"><button class="sq" id="ex" aria-label="Çık">✕</button><div class="bar"><i style="width:${(i+1)/q.length*100}%"></i></div><b class="m">${i+1} / ${q.length}</b></div><h2>Yüksek sesle söyle</h2><div class="card flip"><div class="big" style="font-size:26px">${esc(x.show)}</div><p class="m">${esc(x.tr)}</p></div><div class="row"><button id="s">🔊 Dinle</button><button id="sl">🐢 Yavaş</button></div><button class="p w" id="mk">🎤 Söyle</button><div id="mkr" aria-live="polite"></div><button class="w" id="rv">🎙️ Sesimi kaydet ve dinle</button><button class="w" id="nx">Devam</button><p class="m center">Tarayıcın seni doğru anlıyor mu diye bakar; aksanı puanlamaz. Ses, tanıma için tarayıcının sunucusuna gönderilebilir.</p>`);
 const $=id=>document.getElementById(id);$("ex").onclick=talk;$("s").onclick=()=>{micStop();speak(x.show)};$("sl").onclick=()=>{micStop();speak(x.show,.55)};
-$("mk").onclick=()=>listenFor(x.targets,$("mk"),$("mkr"),good=>{mark();if(good&&!counted){counted=true;sc++;credit("p:"+x.show,1)}});
+$("rv").onclick=e=>recSelf(e.currentTarget,$("mkr"));$("mk").onclick=()=>listenFor(x.targets,$("mk"),$("mkr"),good=>{mark();if(good&&!counted){counted=true;sc++;credit("p:"+x.show,1)}});
 $("nx").onclick=()=>{i++;nx()}};nx()}
 
 // ---- the app's own AI partner: an open model that is downloaded once and then runs on this device (WebLLM, WebGPU)
@@ -639,10 +693,10 @@ const last=chat.log[chat.log.length-1];if(last.r==="u"){last.t+=" "+t;delete las
 $("sd").onclick=send;$("ti").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)send()};
 const noMic=()=>{micOff=true;$("mc").hidden=true;note("Mikrofon burada kapalı. Yazı kutusuna dokunup klavyendeki 🎤 ile konuşabilirsin (klavye dilini "+LANG.name+" yap).")};
 $("mc").onclick=()=>{if(aiBusy)return;if(rec){try{rec.stop()}catch(e){}return}
-stop();const label=on=>{if($("mc"))$("mc").textContent=on?"🔴 Dinliyorum… bitince dokun":"🎤 Konuş"};const r=rec=new SR();r.lang=LANG.voice;r.interimResults=true;let got="";
+stop();sessionType("play-and-record");const label=on=>{if($("mc"))$("mc").textContent=on?"🔴 Dinliyorum… bitince dokun":"🎤 Konuş"};const r=rec=new SR();r.lang=LANG.voice;r.interimResults=true;let got="";
 r.onresult=e=>{got=[...e.results].map(x=>x[0].transcript).join(" ").trim();if(live())$("ti").value=got};
 r.onerror=e=>{if(!live())return;if(["not-allowed","service-not-allowed"].includes(e.error))noMic();else if(e.error!=="aborted")note(MICERR[e.error]||"Ses tanıma çalışmadı. Tekrar dene.")};
-r.onend=()=>{if(rec===r)rec=null;if(!live())return;label(false);if(got)send()};
+r.onend=()=>{if(rec===r)rec=null;if(!live())return;label(false);if(got)send();else if(!$("note").textContent)note("Bir şey duyamadım. 🎤 düğmesine basıp hemen konuş ya da klavyenin mikrofonunu kullan.")};
 try{r.start();label(true);note("")}catch(e){rec=null;note("Mikrofon başlamadı. Tekrar dokun.")}};
 if(micOff||!SR)noMic();
 $("fin").onclick=()=>{halt();const said=chat.log.filter(m=>m.r==="u");if(!said.length){chat=null;keepChat();return aiMenu()}aiEnd(said)};

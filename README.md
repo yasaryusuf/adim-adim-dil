@@ -9,6 +9,7 @@ Bölümler: kelime kartları, quiz, gramer, diyaloglar, hikâyeler, cümle kurma
 - İngilizce seviyeleri: CEFR-J Wordlist 1.5 (Tono Lab, TUFS) ve Octanove C1/C2 listesi (CC BY-SA 4.0)
 - Fransızca seviyeleri: FLELex/Beacco (François ve ark., LREC 2014; Pintard ve François, READI 2020), CC BY-NC-SA 4.0. Bu nedenle ticari olarak kullanılamaz.
 - Okunuş ve sözlük kontrolü: ipa-dict (MIT), Wiktionary (CC BY-SA), FreeDict (GPL)
+- Yedek ses: meSpeak/eSpeak (GPL), `ses.js` içinde. Kaynak: https://www.masswerk.at/mespeak/ ve https://www.npmjs.com/package/mespeak
 - Yapay zekâ çalıştırıcısı: WebLLM (Apache 2.0), `webllm.bin` içinde sıkıştırılmış olarak. Modeller ayrıca indirilir: Gemma 3 (Gemma kullanım şartları), Qwen2.5 (Apache 2.0), Llama 3.2 (Llama 3.2 Community License, Built with Llama).
 
 Türkçe anlamların ve gramer açıklamalarının tamamı bağımsız olarak doğrulanmamıştır.
